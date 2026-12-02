@@ -19,215 +19,162 @@ in terms of a number of instances of a pod with given requirements that can be s
 
 ## Build and Run
 
-Build the framework:
+Clone the repository and build it with the Go version specified in [go.mod](go.mod):
 
 ```sh
-$ cd $GOPATH/src/sigs.k8s.io
-$ git clone https://github.com/kubernetes-sigs/cluster-capacity
-$ cd cluster-capacity
-$ make build
+git clone https://github.com/kubernetes-sigs/cluster-capacity
+cd cluster-capacity
+make build
 ```
 
-and run the analysis:
+With a kubeconfig for a running cluster, simulate scheduling the example pod:
 
 ```sh
-$ ./cluster-capacity --podspec=examples/pod.yaml
+./_output/bin/cluster-capacity --podspec=examples/pod.yaml
 ```
 
-For more information about available options run:
-```
-$ ./cluster-capacity --help
+The tool uses your kubeconfig by default. Pass `--kubeconfig` to select
+a specific file. To see the available options, run:
+
+```sh
+./_output/bin/cluster-capacity --help
 ```
 
 ## Demonstration
 
-Assuming a cluster is running with 4 nodes and 1 master with each node with 2 CPUs and 4GB of memory.
-With pod resource requirements to be `150m` of CPU and ``100Mi`` of Memory.
+Run the simulator in verbose mode to see the pod's resource requirements
+and the distribution of the simulated pods across nodes:
 
 ```sh
-$ ./cluster-capacity --podspec=pod.yaml --verbose
-Pod requirements:
-	- cpu: 150m
-	- memory: 100Mi
-
-The cluster can schedule 52 instance(s) of the pod.
-Termination reason: FailedScheduling: pod (small-pod-52) failed to fit in any node
-fit failure on node (kube-node-1): Insufficient cpu
-fit failure on node (kube-node-4): Insufficient cpu
-fit failure on node (kube-node-2): Insufficient cpu
-fit failure on node (kube-node-3): Insufficient cpu
-
-
-Pod distribution among nodes:
-	- kube-node-1: 13 instance(s)
-	- kube-node-4: 13 instance(s)
-	- kube-node-2: 13 instance(s)
-	- kube-node-3: 13 instance(s)
+./_output/bin/cluster-capacity --podspec=examples/pod.yaml --verbose
 ```
 
-To decrease available resources in the cluster you can use provided RC (`examples/rc.yml`):
+To see how a workload affects the estimate, create the example nginx
+ReplicationController in a test cluster and scale it to six replicas:
 
 ```sh
-$ kubectl create -f examples/rc.yml
+kubectl --namespace default create -f examples/rc.yml
+kubectl --namespace default scale --replicas=6 -f examples/rc.yml
+kubectl --namespace default wait --for=jsonpath='{.status.readyReplicas}'=6 rc/nginx --timeout=120s
 ```
 
-E.g. to change a number of replicas to `6`, you can run:
+Run the same analysis again. The resource requests of the new pods can reduce
+the number of instances of the example pod that fit on the cluster.
 
 ```sh
-$ kubectl patch -f examples/rc.yml -p '{"spec":{"replicas":6}}'
+./_output/bin/cluster-capacity --podspec=examples/pod.yaml --verbose
 ```
 
-Once the number of running pods in the cluster grows and the analysis is run again,
-the number of schedulable pods decreases as well:
+Remove the demonstration workload when finished:
 
 ```sh
-$ ./cluster-capacity --podspec=pod.yaml --verbose
-Pod requirements:
-	- cpu: 150m
-	- memory: 100Mi
-
-The cluster can schedule 46 instance(s) of the pod.
-Termination reason: FailedScheduling: pod (small-pod-46) failed to fit in any node
-fit failure on node (kube-node-1): Insufficient cpu
-fit failure on node (kube-node-4): Insufficient cpu
-fit failure on node (kube-node-2): Insufficient cpu
-fit failure on node (kube-node-3): Insufficient cpu
-
-
-Pod distribution among nodes:
-	- kube-node-1: 11 instance(s)
-	- kube-node-4: 12 instance(s)
-	- kube-node-2: 11 instance(s)
-	- kube-node-3: 12 instance(s)
+kubectl --namespace default delete -f examples/rc.yml
 ```
 
 ## Output format
 `cluster capacity` command has a flag `--output (-o)` to format its output as json or yaml.
 
 ```sh
-$ ./cluster-capacity --podspec=pod.yaml -o json
-$ ./cluster-capacity --podspec=pod.yaml -o yaml
+$ ./_output/bin/cluster-capacity --podspec=examples/pod.yaml -o json
+$ ./_output/bin/cluster-capacity --podspec=examples/pod.yaml -o yaml
 ```
 
 The json or yaml output is not versioned and is not guaranteed to be stable across various releases.
 
 ## Running Cluster Capacity as a Job Inside of a Pod
 
-Running the cluster capacity tool as a job inside of a pod has the advantage of
-being able to be run multiple times without needing user intervention.
+This example uses a local image and the `default` namespace, which is
+where [config/rbac.yaml](config/rbac.yaml) creates the service account.
 
-Follow these example steps to run Cluster Capacity as a job:
+### 1. Build the image and make it available to the cluster
 
-### 1.  Create a Container that runs Cluster Capacity
-In this example we create a simple Docker image utilizing the Dockerfile found in the root directory and tag it with `cluster-capacity-image`:
-```
-$ docker build -t cluster-capacity-image .
-```
+From the repository root, build the image for your cluster's node architecture.
+For example, on AMD64:
 
-### 2. Setup an authorized user with the necessary permissions
-
-```
-$ kubectl apply -f config/rbac.yaml
+```sh
+docker build --build-arg ARCH=amd64 --build-arg VERSION=local -t cluster-capacity:local .
 ```
 
-### 3. Define and create the pod specification (pod.yaml):
+The Job uses `imagePullPolicy: Never`. For a local kind cluster, load the
+image into the nodes before creating the Job:
 
-```
-apiVersion: v1
-kind: Pod
-metadata:
-  name: small-pod
-  labels:
-    app: guestbook
-    tier: frontend
-spec:
-  containers:
-  - name: php-redis
-    image: gcr.io/google-samples/gb-frontend:v4
-    imagePullPolicy: Always
-    resources:
-      limits:
-        cpu: 150m
-        memory: 100Mi
-      requests:
-        cpu: 150m
-        memory: 100Mi
+```sh
+kind load docker-image cluster-capacity:local
 ```
 
-The cluster capacity analysis is mounted in a volume using a
-`ConfigMap` named `cluster-capacity-configmap` to mount input pod spec file
-`pod.yaml` into a volume `test-volume` at the path `/test-pod`.
+Pass `--name` if you created a named kind cluster. On other clusters, make
+the image available to the nodes or publish it to a registry and update the
+Job's image reference and pull policy.
 
-```
-$ kubectl create configmap cluster-capacity-configmap \
-    --from-file pod.yaml
+### 2. Create the service account and input ConfigMap
+
+```sh
+kubectl apply -f config/rbac.yaml
+kubectl --namespace default create configmap cluster-capacity-configmap \
+  --from-file=pod.yaml=examples/pod.yaml
 ```
 
-### 4. Create the job specification (cluster-capacity-job.yaml):
+The pod specification is the input to the simulator. The ConfigMap makes
+it available to the Job as `/test-pod/pod.yaml`.
 
-```
+### 3. Run the Job and read the report
+
+Save the following as `cluster-capacity-job.yaml`:
+
+```yaml
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: cluster-capacity-job
 spec:
-  parallelism: 1
-  completions: 1
   template:
-    metadata:
-      name: cluster-capacity-pod
     spec:
-        containers:
+      serviceAccountName: cluster-capacity-sa
+      restartPolicy: Never
+      containers:
         - name: cluster-capacity
-          image: cluster-capacity-image
-          imagePullPolicy: "Never"
-          volumeMounts:
-          - mountPath: /test-pod
-            name: test-volume
+          image: cluster-capacity:local
+          imagePullPolicy: Never
           env:
-          - name: CC_INCLUSTER
-            value: "true"
+            - name: CC_INCLUSTER
+              value: "true"
           command:
-          - "/bin/sh"
-          - "-ec"
-          - |
-            /bin/cluster-capacity --podspec=/test-pod/pod.yaml --verbose
-        restartPolicy: "Never"
-        serviceAccountName: cluster-capacity-sa
-        volumes:
+            - /bin/cluster-capacity
+          args:
+            - --podspec=/test-pod/pod.yaml
+            - --verbose
+          volumeMounts:
+            - name: test-volume
+              mountPath: /test-pod
+              readOnly: true
+      volumes:
         - name: test-volume
           configMap:
             name: cluster-capacity-configmap
 ```
- Note the environment variable `CC_INCLUSTER` the example above is required.  This is used to indicate to the cluster capacity tool that it is running inside a cluster as a pod.
 
-The `pod.yaml` key of the `ConfigMap` is the same as the pod specification file
-name, though it is not required. By doing this, the input pod spec file can be
-accessed inside the pod as `/test-pod/pod.yaml`.
+`CC_INCLUSTER` makes the tool use the Job's service account to connect to
+the cluster. The image is built from `scratch`, so the Job runs the binary
+directly.
 
-### 5. Run the cluster capacity image as a job in a pod:
-```
-$ kubectl create -f cluster-capacity-job.yaml
-```
-
-### 6. Check the job logs to find the number of pods that can be scheduled in the cluster:
-```
-$ kubectl logs jobs/cluster-capacity-job
-small-pod pod requirements:
-        - CPU: 150m
-        - Memory: 100Mi
-
-The cluster can schedule 52 instance(s) of the pod small-pod.
-
-Termination reason: Unschedulable: No nodes are available that match all of the
-following predicates:: Insufficient cpu (2).
-
-Pod distribution among nodes:
-small-pod
-        - 192.168.124.214: 26 instance(s)
-        - 192.168.124.120: 26 instance(s)
+```sh
+kubectl --namespace default create -f cluster-capacity-job.yaml
+kubectl --namespace default wait --for=condition=Complete job/cluster-capacity-job --timeout=120s
+kubectl --namespace default logs job/cluster-capacity-job
 ```
 
+Look for `The cluster can schedule ...` in the logs. The number of instances
+depends on the workload and capacity of your cluster.
+
+Remove the Job and ConfigMap when finished:
+
+```sh
+kubectl --namespace default delete job cluster-capacity-job
+kubectl --namespace default delete configmap cluster-capacity-configmap
+```
+
+If you created the RBAC resources for this example and no other jobs use
+them, remove them with `kubectl delete -f config/rbac.yaml`.
 
 ## Pod spec generator: genpod
 
@@ -239,7 +186,7 @@ it is natural to analyse how many instances of a pod with maximal resource requi
 In order to generate the pod spec, you can run:
 
 ```sh
-$ genpod --kubeconfig <path to kubeconfig>  --namespace <namespace>
+$ ./_output/bin/genpod --kubeconfig <path to kubeconfig>  --namespace <namespace>
 ```
 
 Assuming at least one resource limits object is available with at least one maximum resource type per pod.
@@ -265,7 +212,7 @@ Container       cpu             10m     50m     10m             10m             
 ```
 
 ```sh
-$ genpod --kubeconfig <path to kubeconfig>  --namespace cluster-capacity
+$ ./_output/bin/genpod --kubeconfig <path to kubeconfig>  --namespace cluster-capacity
 apiVersion: v1
 kind: Pod
 metadata:
