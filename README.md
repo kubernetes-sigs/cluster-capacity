@@ -49,6 +49,23 @@ and the distribution of the simulated pods across nodes:
 ./_output/bin/cluster-capacity --podspec=examples/pod.yaml --verbose
 ```
 
+This report is from a test node with 2 allocatable CPUs, 1 GiB of
+allocatable memory, and no running workloads.
+
+```text
+small-pod pod requirements:
+	- CPU: 150m
+	- Memory: 100Mi
+
+The cluster can schedule 10 instance(s) of the pod small-pod.
+
+Termination reason: Unschedulable: 0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.
+
+Pod distribution among nodes:
+small-pod
+	- quickstart-node: 10 instance(s)
+```
+
 To see how a workload affects the estimate, create the example nginx
 ReplicationController in a test cluster and scale it to six replicas:
 
@@ -63,6 +80,22 @@ the number of instances of the example pod that fit on the cluster.
 
 ```sh
 ./_output/bin/cluster-capacity --podspec=examples/pod.yaml --verbose
+```
+
+The second report accounts for all six nginx replicas on the same node.
+
+```text
+small-pod pod requirements:
+	- CPU: 150m
+	- Memory: 100Mi
+
+The cluster can schedule 4 instance(s) of the pod small-pod.
+
+Termination reason: Unschedulable: 0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.
+
+Pod distribution among nodes:
+small-pod
+	- quickstart-node: 4 instance(s)
 ```
 
 Remove the demonstration workload when finished:
